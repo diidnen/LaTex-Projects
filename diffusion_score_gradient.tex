@@ -1,0 +1,253 @@
+\documentclass[12pt]{article}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{bm}
+
+\geometry{a4paper, margin=1in}
+
+\newtheorem{theorem}{定理}
+\newtheorem{lemma}{引理}
+\newtheorem{proposition}{命题}
+\newtheorem{corollary}{推论}
+\theoremstyle{definition}
+\newtheorem{definition}{定义}
+\newtheorem{example}{例}
+\theoremstyle{remark}
+\newtheorem{remark}{注}
+
+\title{扩散模型中分数函数梯度的计算：\\从 Softmax 到生成模型}
+\author{}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section{问题陈述}
+
+在 Softmax 分类器中，影响矩阵 \( A_t(x_o) \) 的形式相对简单，因为它是单步预测。但在分数模型（score-based models）中，情况完全不同。我们需要计算：
+\[
+A_t(x_o) = \nabla_{s_\theta(x_{o,t'}, t')} \log p_t(x_o)
+\]
+
+这个表达式询问的核心问题是：\textbf{如果我们在中间时间步 \( t' \) 对 \( x_o \) 的分数估计 \( s_\theta(x_{o,t'}, t') \) 施加一个微小扰动，最终干净图像 \( x_o \) 的总对数似然会如何变化？}
+
+\section{扩散过程的数学框架}
+
+\subsection{前向扩散过程}
+
+考虑一个离散时间的前向扩散过程，从数据分布 \( p_0(x_0) \) 开始，通过添加高斯噪声逐步扩散：
+\[
+q(x_t | x_{t-1}) = \mathcal{N}(x_t; \sqrt{1-\beta_t} x_{t-1}, \beta_t I)
+\]
+
+边际分布可以写为：
+\[
+q(x_t | x_0) = \mathcal{N}(x_t; \sqrt{\bar{\alpha}_t} x_0, (1-\bar{\alpha}_t) I)
+\]
+其中 \( \bar{\alpha}_t = \prod_{s=1}^t (1-\beta_s) \)。
+
+\subsection{逆向去噪过程}
+
+训练一个神经网络 \( s_\theta(x_t, t) \) 来估计分数函数 \( \nabla_{x_t} \log q(x_t) \)。逆向过程为：
+\[
+p_\theta(x_{t-1}|x_t) = \mathcal{N}(x_{t-1}; \mu_\theta(x_t, t), \Sigma_\theta(x_t, t))
+\]
+
+其中均值通常定义为：
+\[
+\mu_\theta(x_t, t) = \frac{1}{\sqrt{\alpha_t}} \left( x_t + (1-\alpha_t) s_\theta(x_t, t) \right)
+\]
+
+\section{对数似然对分数函数的依赖}
+
+\subsection{似然的变分下界}
+
+扩散模型的对数似然可以通过变分下界（ELBO）来表示：
+\[
+\log p_\theta(x_0) \geq \mathbb{E}_{q(x_{1:T}|x_0)} \left[ \log \frac{p_\theta(x_{0:T})}{q(x_{1:T}|x_0)} \right] = \mathcal{L}(\theta)
+\]
+
+展开后得到：
+\[
+\mathcal{L}(\theta) = \mathbb{E}_q \left[ \log p(x_T) + \sum_{t=1}^T \log \frac{p_\theta(x_{t-1}|x_t)}{q(x_t|x_{t-1})} \right]
+\]
+
+\subsection{关键观察：链式传播}
+
+要计算 \( \nabla_{s_\theta(x_{t'}, t')} \log p_\theta(x_0) \)，我们需要理解 \( s_\theta(x_{t'}, t') \) 如何影响整个逆向链条。
+
+\textbf{关键点}：在时间步 \( t' \) 的分数估计 \( s_\theta(x_{t'}, t') \) 影响：
+\begin{enumerate}
+    \item 直接影响：从 \( x_{t'} \) 到 \( x_{t'-1} \) 的转移概率
+    \item 间接影响：通过 \( x_{t'-1} \) 影响后续所有时间步
+\end{enumerate}
+
+\section{计算 \( A_t(x_o) \) 的方法}
+
+\subsection{方法一：直接推导（基于 ELBO）}
+
+从 ELBO 出发，我们有：
+\[
+\log p_\theta(x_0) \approx \mathbb{E}_{q(x_{1:T}|x_0)} \left[ \sum_{t=1}^T \log p_\theta(x_{t-1}|x_t) - \log q(x_t|x_{t-1}) + \text{const} \right]
+\]
+
+对于时间步 \( t' \)，分数函数 \( s_\theta(x_{t'}, t') \) 出现在：
+\[
+\log p_\theta(x_{t'-1}|x_{t'}) = -\frac{1}{2\sigma_{t'}^2} \|x_{t'-1} - \mu_\theta(x_{t'}, t')\|^2 + \text{const}
+\]
+
+由于 \( \mu_\theta(x_{t'}, t') = \frac{1}{\sqrt{\alpha_{t'}}} (x_{t'} + (1-\alpha_{t'}) s_\theta(x_{t'}, t')) \)，我们有：
+\[
+\frac{\partial \log p_\theta(x_{t'-1}|x_{t'})}{\partial s_\theta(x_{t'}, t')} = \frac{1-\alpha_{t'}}{\sigma_{t'}^2 \sqrt{\alpha_{t'}}} (x_{t'-1} - \mu_\theta(x_{t'}, t'))
+\]
+
+\subsection{方法二：通过概率流 ODE}
+
+扩散模型可以表示为概率流 ODE：
+\[
+\frac{dx}{dt} = f(x,t) - \frac{1}{2} g(t)^2 s_\theta(x,t)
+\]
+
+其中 \( f(x,t) \) 和 \( g(t) \) 由前向过程决定。
+
+对数似然的变化率为：
+\[
+\frac{d \log p_t(x)}{dt} = -\text{div}\left( f(x,t) - \frac{1}{2} g(t)^2 s_\theta(x,t) \right)
+\]
+
+通过链式法则，我们可以计算：
+\[
+\nabla_{s_\theta(x_{t'}, t')} \log p_0(x_0) = \int_0^{t'} \nabla_{s_\theta(x_{t'}, t')} \left[ \frac{d \log p_s(x_s)}{ds} \right] ds
+\]
+
+\subsection{方法三：伴随方法（Adjoint Method）}
+
+这是最优雅和计算高效的方法。定义伴随变量：
+\[
+\lambda_t = \nabla_{x_t} \log p_\theta(x_0)
+\]
+
+伴随变量满足反向 ODE：
+\[
+\frac{d\lambda_t}{dt} = -\lambda_t^T \nabla_{x_t} \left[ f(x_t,t) - \frac{1}{2} g(t)^2 s_\theta(x_t,t) \right]
+\]
+
+边界条件：\( \lambda_0 = \nabla_{x_0} \log p_\theta(x_0) = \text{Id} \)（对于 \( x_0 \) 本身）
+
+\textbf{关键结果}：
+\[
+A_t(x_o) = \nabla_{s_\theta(x_{t'}, t')} \log p_\theta(x_0) = -\frac{1}{2} g(t')^2 \lambda_{t'}
+\]
+
+其中 \( \lambda_{t'} \) 是在时间 \( t' \) 的伴随变量。
+
+\section{显式形式}
+
+\subsection{离散时间情况}
+
+在离散时间扩散模型中，我们可以得到更具体的形式。设 \( t' \) 为某个中间时间步，则：
+
+\begin{proposition}
+对于标准的 DDPM（Denoising Diffusion Probabilistic Models），影响矩阵 \( A_t(x_o) \) 可以表示为：
+\[
+A_t(x_o) = \mathbb{E}_{q(x_{t'}|x_0)} \left[ \frac{(1-\alpha_{t'})}{\sigma_{t'}^2 \sqrt{\alpha_{t'}}} \cdot \nabla_{x_{t'}} x_0(x_{t'}) \right]
+\]
+其中 \( x_0(x_{t'}) = \frac{1}{\sqrt{\bar{\alpha}_{t'}}} (x_{t'} - \sqrt{1-\bar{\alpha}_{t'}} s_\theta(x_{t'}, t')) \) 是预测的干净图像。
+\end{proposition}
+
+\subsection{与 Softmax 的对比}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{特征} & \textbf{Softmax 分类器} & \textbf{扩散模型} \\
+\hline
+预测步骤 & 单步 & 多步链式 \\
+\hline
+梯度形式 & \( I - \pi\pi^T \) & 需要伴随方法 \\
+\hline
+计算复杂度 & \( O(C) \) （C 为类别数） & \( O(T \cdot d) \) （T 为时间步，d 为维度） \\
+\hline
+主要挑战 & 无 & 长期依赖和误差传播 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{实际计算}
+
+\subsection{算法流程}
+
+\begin{enumerate}
+    \item \textbf{前向传播}：从 \( x_0 \) 模拟扩散过程得到 \( x_{1:T} \)
+    \item \textbf{逆向采样}：使用 \( s_\theta \) 从 \( x_T \) 重构 \( \hat{x}_0 \)
+    \item \textbf{伴随反向传播}：
+    \begin{itemize}
+        \item 初始化 \( \lambda_0 = I \) 或 \( \lambda_0 = \nabla_{x_0} \mathcal{L}(x_0, \hat{x}_0) \)
+        \item 反向求解伴随 ODE 得到 \( \lambda_t \) for \( t = 1, \ldots, T \)
+        \item 在时间步 \( t' \) 计算 \( A_{t'}(x_o) = -\frac{1}{2} g(t')^2 \lambda_{t'} \)
+    \end{itemize}
+\end{enumerate}
+
+\subsection{数值稳定性}
+
+计算 \( A_t(x_o) \) 时的关键挑战：
+\begin{itemize}
+    \item \textbf{梯度消失/爆炸}：在长时间步骤中，伴随变量可能变得极大或极小
+    \item \textbf{解决方案}：使用梯度裁剪、归一化技术，或者分段计算
+\end{itemize}
+
+\section{应用}
+
+\subsection{影响函数分析}
+
+\( A_t(x_o) \) 告诉我们：
+\begin{itemize}
+    \item 哪些时间步的分数估计对最终输出最重要
+    \item 训练数据如何通过不同时间步影响生成结果
+    \item 可以用于模型可解释性和调试
+\end{itemize}
+
+\subsection{实例}
+
+考虑一个简化的例子：假设我们只有 3 个时间步 \( t = 0, 1, 2 \)。
+
+在时间步 \( t'=1 \) 的分数函数 \( s_\theta(x_1, 1) \) 影响：
+\begin{align}
+\log p_\theta(x_0) &\approx \log p_\theta(x_0|x_1) + \log p(x_1|x_2) \\
+&= -\frac{1}{2\sigma_1^2} \|x_0 - \mu_\theta(x_1, 1)\|^2 + \text{terms without } s_\theta(x_1,1)
+\end{align}
+
+因此：
+\[
+\nabla_{s_\theta(x_1, 1)} \log p_\theta(x_0) = \frac{1-\alpha_1}{\sigma_1^2 \sqrt{\alpha_1}} (x_0 - \mu_\theta(x_1, 1))
+\]
+
+但这只是\textbf{直接影响}。还需要考虑 \( x_1 \) 本身依赖于更早时间步的分数估计的间接影响。
+
+\section{总结}
+
+\subsection{关键要点}
+
+\begin{enumerate}
+    \item \textbf{多步链式依赖}：与 Softmax 的单步预测不同，扩散模型的 \( \log p_\theta(x_0) \) 通过整个逆向链条依赖于每个时间步的 \( s_\theta \)
+    
+    \item \textbf{伴随方法是关键}：通过求解伴随 ODE，我们可以高效计算 \( A_t(x_o) \)，避免显式展开所有中间步骤
+    
+    \item \textbf{时间步重要性}：\( A_t(x_o) \) 的大小反映了时间步 \( t \) 的分数估计对最终输出的影响程度
+    
+    \item \textbf{计算挑战}：需要处理长序列的梯度传播，数值稳定性是实际应用的关键
+\end{enumerate}
+
+\subsection{开放问题}
+
+\begin{itemize}
+    \item 如何设计更稳定的数值算法来计算长时间序列的 \( A_t \)？
+    \item 能否利用 \( A_t \) 的结构来改进训练策略（如时间步重要性采样）？
+    \item 如何将影响函数理论扩展到条件生成模型（如文本到图像）？
+\end{itemize}
+
+\end{document}
